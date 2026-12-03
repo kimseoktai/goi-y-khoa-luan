@@ -6,10 +6,106 @@ Hai tín hiệu tách riêng (không trộn thành một số để khỏi che g
    (0 = giống hơn mọi Thesis đang có; 1 = xa kho hơn mọi Thesis đang có). Thang này là thực nghiệm, không hard-code.
 2) Không gian nhãn: combo_support = số Thesis đã có đủ các Topic (và Domain nếu có) của ứng viên; 0 = tổ hợp chưa ai làm.
 Ngưỡng Duplicate/Similar: tạm tính từ phân phối (provisional) rồi thay bằng ngưỡng hiệu chỉnh từ nhãn tay (fit_thresholds).
+
+Điểm độ giống dùng cho Novel/Similar/Duplicate là điểm KẾT HỢP (hybrid):
+    hybrid = (1 - alpha) * cosine + alpha * trùng_từ_nội_dung
+Lý do: với tiêu đề ngắn, cosine e5 dồn vào khoảng 0.85-0.95 vì các cụm khuôn mẫu ("ứng dụng", "xây dựng hệ thống",
+"tối ưu"...), nên hai đề tài khác bài toán vẫn ra ~0.9. Phần trùng từ (Jaccard trên từ đơn + cặp từ liền kề sau khi bỏ
+từ khuôn mẫu) kéo điểm xuống khi hai tiêu đề không chung nội dung. Láng giềng lấy RERANK_POOL ứng viên theo cosine rồi
+xếp lại theo hybrid. alpha chọn bằng kiểm định chéo trên nhãn tay (scripts/calibrate_novelty.py --tune-alpha).
 """
+import re
+import unicodedata
+
 import numpy as np
 
 PROVISIONAL_QUANTILES = {"similar": 0.50, "duplicate": 0.95}   # chỉ là điểm khởi đầu, KHÔNG phải kết luận
+HYBRID_ALPHA = 0.1     # trọng số phần trùng từ; 5-fold CV trên 100 cặp nhãn tay: balanced accuracy 0.68 (cosine) -> ~0.8
+RERANK_POOL = 50       # số ứng viên theo cosine đem xếp lại bằng hybrid
+# Hai tiêu đề khác ngôn ngữ (Việt/Anh) không thể trùng từ, nên không phạt: dùng giá trị trung tính này thay cho phần trùng từ.
+# Cosine giữa hai ngôn ngữ vốn thấp hơn cùng ngôn ngữ (trung vị láng giềng gần nhất ~0.84 so với ~0.91), nên giá trị
+# này cũng bù một phần: bản dịch sát (cosine ~0.92) vẫn qua ngưỡng Trùng, còn hai đề tài khác nhau (~0.84) thì không.
+CROSS_LANG_LEX = 0.4
+_VI_CHARS = set("ăâđêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ")
+
+# Từ khuôn mẫu của tên đề tài: xuất hiện ở mọi lĩnh vực nên không nói lên nội dung
+GENERIC_WORDS = set("""
+ứng dụng xây dựng nghiên cứu phát triển thiết kế triển khai hệ thống trong cho và của các những với dựa trên bằng sử
+về tại một mô hình giải pháp hỗ trợ website web trang phần mềm thông minh tích hợp đề xuất cải tiến nâng cao quản lý
+tối ưu hóa hoá việc nhằm theo đến từ qua cách công cụ nền tảng tự động
+platform system application app building build developing develop development design designing based using use for of
+the and a an in on to with by research study approach towards toward via implementation improving enhancing tool
+""".split())
+
+
+_GENERIC_PLAIN = None   # GENERIC_WORDS đã bỏ dấu, gán sau khi định nghĩa _strip_accents
+
+
+def _norm(text):
+    return unicodedata.normalize("NFC", str(text).lower())
+
+
+def _strip_accents(w):
+    """Bỏ dấu để tiêu đề gõ không dấu vẫn khớp từ với tiêu đề có dấu."""
+    w = unicodedata.normalize("NFD", w.replace("đ", "d"))
+    return "".join(c for c in w if unicodedata.category(c) != "Mn")
+
+
+_GENERIC_PLAIN = {_strip_accents(x) for x in GENERIC_WORDS}
+
+
+def is_vietnamese(text):
+    """Có dấu tiếng Việt ở >15% số từ. Tiêu đề tiếng Việt không dấu bị coi là không phải tiếng Việt (xem lexical_overlap)."""
+    w = re.findall(r"\w+", _norm(text))
+    return bool(w) and sum(any(c in _VI_CHARS for c in x) for x in w) / len(w) > 0.15
+
+
+def content_tokens(text):
+    """Từ đơn + cặp từ liền kề sau khi bỏ từ khuôn mẫu (tiếng Việt ghép từ nhiều âm tiết nên cần cặp từ)."""
+    w = [_strip_accents(x) for x in re.findall(r"\w+", _norm(text)) if x not in GENERIC_WORDS and len(x) > 1]
+    w = [x for x in w if x not in _GENERIC_PLAIN]
+    return frozenset(w) | frozenset(f"{a} {b}" for a, b in zip(w, w[1:]))
+
+
+def lexical_overlap(a, b, text_a=None, text_b=None):
+    """Jaccard giữa hai tập content_tokens. Tiêu đề chỉ gồm từ khuôn mẫu: 1 nếu trùng nguyên văn, ngược lại 0.
+    Hai tiêu đề khác ngôn ngữ (theo dấu tiếng Việt) mà ít trùng từ: dùng CROSS_LANG_LEX thay vì phạt."""
+    if not a or not b:
+        lex = float(text_a is not None and text_b is not None and _norm(text_a).strip() == _norm(text_b).strip())
+    else:
+        lex = len(a & b) / len(a | b)
+    if text_a is not None and text_b is not None and is_vietnamese(text_a) != is_vietnamese(text_b):
+        lex = max(lex, CROSS_LANG_LEX)
+    return lex
+
+
+def hybrid(cos, lex, alpha=HYBRID_ALPHA):
+    return (1.0 - alpha) * np.asarray(cos, dtype=float) + alpha * np.asarray(lex, dtype=float)
+
+
+def rerank(sims, q_tokens, corpus_tokens, k=5, alpha=HYBRID_ALPHA, pool=RERANK_POOL, q_text=None, corpus_texts=None, exclude=None):
+    """sims: cosine của truy vấn tới cả kho (1 chiều). Lấy `pool` ứng viên theo cosine, xếp lại theo hybrid.
+    Trả về (idx, hybrid, cosine, lexical) của k láng giềng tốt nhất."""
+    s = np.asarray(sims, dtype=float).copy()
+    if exclude is not None:
+        s[exclude] = -np.inf
+    cand = np.argsort(-s, kind="stable")[:max(k, pool)]
+    cand = cand[np.isfinite(s[cand])]
+    lex = np.array([lexical_overlap(q_tokens, corpus_tokens[j], q_text, None if corpus_texts is None else corpus_texts[j]) for j in cand])
+    h = hybrid(s[cand], lex, alpha)
+    o = np.argsort(-h, kind="stable")[:k]
+    return cand[o], h[o], s[cand][o], lex[o]
+
+
+def self_neighbors_hybrid(E, titles, k=5, alpha=HYBRID_ALPHA, pool=RERANK_POOL):
+    """Như self_neighbors nhưng xếp theo hybrid. Trả về (idx, hybrid)."""
+    toks = [content_tokens(t) for t in titles]
+    S = E @ E.T
+    k = min(k, E.shape[0] - 1)
+    I, H = np.zeros((len(E), k), dtype=int), np.zeros((len(E), k))
+    for i in range(len(E)):
+        I[i], H[i], _, _ = rerank(S[i], toks[i], toks, k, alpha, pool, titles[i], titles, exclude=i)
+    return I, H
 
 
 def self_neighbors(E, k=5):

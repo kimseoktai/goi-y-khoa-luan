@@ -79,10 +79,14 @@ def main():
     out = Path(a.out_dir); out.mkdir(parents=True, exist_ok=True)
     thesis = rd(a.thesis).reset_index(drop=True)
     E = load_thesis_embeddings(thesis, a.embedding_model, a.embedding_backend)
-    idx, sims = N.self_neighbors(E, k=5)
-    ref = sims[:, 0]
-    if Path(a.thresholds).exists():
-        th = json.load(open(a.thresholds, encoding="utf-8")); log.info("dùng ngưỡng đã hiệu chỉnh: %s", a.thresholds)
+    idx, sims = N.self_neighbors(E, k=5)             # cosine: dùng để tạo mẫu chấm tay (file key lưu cosine)
+    th = json.load(open(a.thresholds, encoding="utf-8")) if Path(a.thresholds).exists() else None
+    alpha = float((th or {}).get("alpha", N.HYBRID_ALPHA))
+    titles = thesis.title.tolist()
+    hidx, hsims = N.self_neighbors_hybrid(E, titles, k=5, alpha=alpha)   # hybrid: dùng cho novelty/status
+    ref = hsims[:, 0]
+    if th is not None:
+        log.info("dùng ngưỡng đã hiệu chỉnh: %s (hybrid, alpha=%s)", a.thresholds, alpha)
     else:
         th = N.provisional_thresholds(ref)
         log.warning("CHƯA có thresholds.json: dùng ngưỡng TẠM từ phân phối (similar=%.3f, duplicate=%.3f). Hãy chấm mẫu hiệu chỉnh rồi chạy calibrate_novelty.py", th["similar"], th["duplicate"])
@@ -114,7 +118,11 @@ def main():
         cand = cand.fillna("")
         emb = Embedder(a.embedding_model, a.embedding_backend).load_cache()
         Q = M.l2norm(emb.encode(cand.title.tolist()))
-        qi, qs = N.query_neighbors(Q, E, k=a.top_k)
+        toks = [N.content_tokens(t) for t in titles]
+        qi, qs = np.zeros((len(Q), a.top_k), dtype=int), np.zeros((len(Q), a.top_k))
+        for r_ in range(len(Q)):
+            qi[r_], qs[r_], _, _ = N.rerank(E @ Q[r_], N.content_tokens(cand.title.iloc[r_]), toks, a.top_k, alpha,
+                                            q_text=cand.title.iloc[r_], corpus_texts=titles)
         labels = [sets_of(t, d) for t, d in zip(thesis.technical_topics, thesis.domains)]
         sp = lambda s: [x.strip() for x in str(s).split("|") if x.strip()]
         rows = []
@@ -135,7 +143,7 @@ def main():
     st = N.status(ref, th)
     res = pd.DataFrame(dict(
         thesis_id=thesis.thesis_id, title=thesis.title, max_similarity=ref.round(4),
-        nearest_thesis_id=thesis.thesis_id.values[idx[:, 0]], nearest_thesis_title=thesis.title.values[idx[:, 0]],
+        nearest_thesis_id=thesis.thesis_id.values[hidx[:, 0]], nearest_thesis_title=thesis.title.values[hidx[:, 0]],
         novelty_score=N.novelty_score(ref, ref).round(3), novelty_status=st, threshold_source=th["source"]))
     res.to_csv(out / "thesis_novelty.csv", index=False, encoding="utf-8-sig")
     dup = res[res.novelty_status == "Duplicate"].copy()

@@ -1,11 +1,11 @@
 {
- "similar": 0.88805,
- "duplicate": 0.93815,
- "balanced_accuracy": 0.7641679957469432,
+ "similar": 0.8146854357298474,
+ "duplicate": 0.8665202380952381,
+ "balanced_accuracy": 0.8362573099415204,
  "recall_by_class": {
-  "Different": 0.7894736842105263,
-  "Similar": 0.6363636363636364,
-  "Duplicate": 0.8666666666666667
+  "Different": 0.8421052631578947,
+  "Similar": 0.6666666666666666,
+  "Duplicate": 1.0
  },
  "source": "fitted_from_manual_labels",
  "n_labeled": 100,
@@ -14,5 +14,8 @@
   "Similar": 66,
   "Duplicate": 15
  },
+ "score": "hybrid",
+ "alpha": 0.1,
+ "rerank_pool": 50,
  "dataset_note": "ngưỡng khớp trên chính mẫu này (in-sample); mẫu nhỏ nên dùng như hướng dẫn, kiểm tra lại khi có thêm nhãn"
 }

@@ -127,9 +127,16 @@ class DataStore:
             self._cache[key] = fn()
         return self._cache[key]
 
+    def novelty_alpha(self):
+        """alpha của điểm hybrid: lấy từ thresholds.json (ngưỡng khớp với đúng alpha đó), mặc định HYBRID_ALPHA."""
+        return float((self.thresholds or {}).get("alpha", N.HYBRID_ALPHA))
+
+    def thesis_tokens(self):
+        return self.cached("thesis_tokens", lambda: [N.content_tokens(t) for t in self.thesis.title])
+
     def novelty_reference(self):
-        """max_similarity của từng Thesis tới Thesis gần nhất khác (loại chính nó)."""
-        return self.cached("nov_ref", lambda: N.self_neighbors(self.thesis_vectors(), k=1)[1][:, 0])
+        """Điểm hybrid của từng Thesis tới Thesis gần nhất khác (loại chính nó)."""
+        return self.cached("nov_ref", lambda: N.self_neighbors_hybrid(self.thesis_vectors(), self.thesis.title.tolist(), k=1, alpha=self.novelty_alpha())[1][:, 0])
 
     def novelty_thresholds(self):
         if self.thresholds:
